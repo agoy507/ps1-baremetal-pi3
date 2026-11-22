@@ -1,0 +1,33 @@
+# ==============================================================================
+# Raspberry Pi 3 Bare-Metal PS1 Firmware Configuration (config.txt)
+# ==============================================================================
+
+# Force HDMI video mode: 720p 60Hz (CEA Group 1, Mode 4: 1280x720 @ 60Hz)
+hdmi_group=1
+hdmi_mode=4
+
+# Force HDMI hotplug (do not wait for monitor EDID handshake on cold boot)
+hdmi_force_hotplug=1
+
+# Disable overscan for pixel-perfect 1:1 image mapped to borders
+disable_overscan=1
+
+# Output full 24-bit RGB over HDMI
+hdmi_pixel_encoding=2
+
+# GPU / Memory Split (Reserve 128MB for VideoCore, 896MB for ARM Bare-Metal)
+gpu_mem=128
+
+# Lock CPU and GPU core frequencies for consistent frame-timing & low jitter
+arm_freq=1200
+core_freq=400
+gpu_freq=400
+sdram_freq=450
+
+# ARM Mode (32-bit ARMv7 kernel7.img for high compatibility with Ari64 Dynarec)
+arm_64bit=0
+kernel=kernel7.img
+
+# Disable boot rainbow splash and low voltage warning icons for clean console boot
+disable_splash=1
+avoid_warnings=1

@@ -1,0 +1,30 @@
+# Build outputs
+*.o
+build/
+kernel7.elf
+kernel7.img
+*.ppm
+
+# Sony PlayStation BIOS ROMs
+bios/*.bin
+bios/*.BIN
+sdcard/bios/*.bin
+sdcard/bios/*.BIN
+
+# PlayStation game images
+sdcard/games/*.bin
+sdcard/games/*.BIN
+sdcard/games/*.iso
+sdcard/games/*.ISO
+sdcard/games/*.img
+sdcard/games/*.IMG
+sdcard/games/*.cue
+sdcard/games/*.CUE
+
+# Raspberry Pi GPU firmware blobs & generated SD artifacts
+sdcard/kernel7.img
+sdcard/bootcode.bin
+sdcard/start.elf
+sdcard/fixup.dat
+sdcard/memcard/*.mcr
+sdcard/memcard/*.MCR
