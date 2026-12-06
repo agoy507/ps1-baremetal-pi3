@@ -487,11 +487,155 @@ static void test_memcard_sio0_protocol_and_fat32_flush()
     Platform::SDDriver::clear_mock_backend();
 }
 
+static void test_bugfix_regressions_fase4()
+{
+    static PS1Bus bus;
+    static PS1::PS1DMA dma;
+    static PS1::PS1IRQ irq;
+    static PS1::PS1CDROM cdrom;
+    static PS1::CDDiscImage disc;
+    static PS1::PS1SPU spu;
+    static PS1::PS1Pad pad;
+
+    bus.reset();
+    dma.reset();
+    irq.reset();
+    cdrom.reset();
+    spu.reset();
+    pad.reset();
+    bus.connect_dma(&dma);
+    bus.connect_irq(&irq);
+    bus.connect_cdrom(&cdrom);
+    bus.connect_spu(&spu);
+    bus.connect_pad(0u, &pad);
+    cdrom.connect_disc(&disc);
+
+    // 1. SIO0 IRQ7 triggers when JOY_CTRL bit 12 is set, and last byte of Digital Pad has no ACK
+    CHECK_TRUE(!pad.is_analog(), "PS1Pad defaults to digital mode (0x41)");
+    bool ack = false;
+    bus.write16(0x1F80104Au, 0x1003u); // Select port 0 + ACK IRQ Enable (bit 12)
+    CHECK_EQ(sio_tx_byte(bus, 0x01u, &ack), 0xFFu, "Pad byte 0");
+    CHECK_TRUE(ack, "Pad byte 0 asserts ACK");
+    CHECK_TRUE((irq.read(0x00u) & PS1::IRQ_CONTROLLER) != 0u, "SIO0 ACK triggers IRQ_CONTROLLER (IRQ7)");
+    irq.write(0x00u, ~PS1::IRQ_CONTROLLER);
+    bus.write16(0x1F80104Au, 0x1013u); // Acknowledge JOY_IRQ
+    CHECK_TRUE((bus.read16(0x1F801044u) & 0x0200u) == 0u, "JOY_CTRL bit 4 clears JOY_STAT IRQ bit 9");
+    CHECK_EQ(sio_tx_byte(bus, 0x42u, &ack), 0x41u, "Pad ID 0x41"); CHECK_TRUE(ack, "Pad byte 1 ACK");
+    CHECK_EQ(sio_tx_byte(bus, 0x00u, &ack), 0x5Au, "Pad 0x5A");    CHECK_TRUE(ack, "Pad byte 2 ACK");
+    CHECK_EQ(sio_tx_byte(bus, 0x00u, &ack), 0xFFu, "Pad btns lo"); CHECK_TRUE(ack, "Pad byte 3 ACK");
+    CHECK_EQ(sio_tx_byte(bus, 0x00u, &ack), 0xFFu, "Pad btns hi"); CHECK_TRUE(!ack, "Pad final byte does NOT assert ACK");
+
+    // 2. SPU 8-byte aligned sample start (0x1008 -> reg 0x0201) & preserved custom repeat_addr
+    bus.write16(0x1F801DA6u, 0x0201u); // SPU RAM offset 0x1008
+    bus.write16(0x1F801DA8u, 0x0300u); // shift=0, filter=0, flags=end+repeat
+    for (int w = 0; w < 7; ++w) bus.write16(0x1F801DA8u, 0x2222u);
+    bus.write16(0x1F801C00u, 0x3FFFu);
+    bus.write16(0x1F801C02u, 0x3FFFu);
+    bus.write16(0x1F801C04u, 0x1000u);
+    bus.write16(0x1F801C06u, 0x0201u); // odd 8-byte start_addr
+    bus.write16(0x1F801C0Eu, 0x0400u); // custom repeat_addr
+    bus.write16(0x1F801DAAu, 0xC000u);
+    bus.write16(0x1F801D88u, 0x0001u); // KEY_ON voice 0
+    CHECK_EQ(bus.read16(0x1F801C0Eu), 0x0400u, "SPU KEY_ON preserves explicitly written repeat_addr");
+    s16 spu_out[8 * 2] = {};
+    spu.generate_samples(spu_out, 8u);
+    CHECK_TRUE(spu_out[0] > 1000, "SPU decodes 8-byte-aligned BRR block cleanly");
+
+    // 3. DMA DICR force_irq triggers IRQ_DMA, and DMA4 SyncMode=0 obeys low 16 bits
+    irq.reset();
+    bus.write32(0x1F8010F4u, 0x00008000u); // force_irq bit 15
+    CHECK_TRUE((irq.read(0x00u) & PS1::IRQ_DMA) != 0u, "DICR force_irq write triggers IRQ_DMA");
+    bus.write32(0x1F8010F0u, 0x07684321u); // Enable DMA Ch4
+    bus.write16(0x1F801DA6u, 0x0600u);     // SPU offset 0x3000
+    bus.write32(0x00030000u, 0xDEADBEEFu);
+    bus.write32(0x1F8010C0u, 0x00030000u);
+    bus.write32(0x1F8010C4u, 0x00100001u); // upper BA=0x10 stale, SyncMode=0 -> only 1 word
+    bus.write32(0x1F8010C8u, 0x01000001u); // SyncMode=0, from RAM
+    CHECK_EQ(spu.get_ram()[0x3000u], 0xEFu, "DMA4 SyncMode=0 transfers word 0");
+    CHECK_EQ(spu.get_ram()[0x3004u], 0x00u, "DMA4 SyncMode=0 does not overrun using upper BA bits");
+
+    // 4. CD-ROM MotorOn (INT3+INT2), Getparam (5 bytes), GetlocP LBA, BFRD latched across sectors, 32-bit FIFO read
+    std::vector<u8> disc_img(4u * 2048u, 0u);
+    disc_img[0 * 2048u + 0] = 0x11u;
+    disc_img[0 * 2048u + 1] = 0x22u;
+    disc_img[0 * 2048u + 2] = 0x33u;
+    disc_img[0 * 2048u + 3] = 0x44u;
+    disc_img[1 * 2048u + 0] = 0x55u;
+    disc_img[1 * 2048u + 1] = 0x66u;
+    disc_img[1 * 2048u + 2] = 0x77u;
+    disc_img[1 * 2048u + 3] = 0x88u;
+    CHECK_TRUE(disc.mount_memory(disc_img.data(), static_cast<u32>(disc_img.size()), false), "Mount 4-sector disc");
+
+    bus.write8(0x1F801800u, 0u);
+    bus.write8(0x1F801801u, 0x07u); // MotorOn
+    bus.write8(0x1F801800u, 1u);
+    CHECK_EQ(bus.read8(0x1F801803u) & 0x1Fu, 0x03u, "MotorOn INT3");
+    bus.write8(0x1F801803u, 0x07u);
+    cdrom.step(15000u, irq);
+    CHECK_EQ(bus.read8(0x1F801803u) & 0x1Fu, 0x02u, "MotorOn INT2");
+    bus.write8(0x1F801803u, 0x07u);
+
+    bus.write8(0x1F801800u, 0u);
+    bus.write8(0x1F801802u, 0x20u); // raw mode
+    bus.write8(0x1F801801u, 0x0Eu); // Setmode
+    bus.write8(0x1F801800u, 1u);
+    bus.write8(0x1F801803u, 0x07u);
+    bus.write8(0x1F801800u, 0u);
+    bus.write8(0x1F801801u, 0x0Fu); // Getparam
+    CHECK_EQ(bus.read8(0x1F801801u) & PS1::STATUS_MOTOR_ON, PS1::STATUS_MOTOR_ON, "Getparam byte 0 status");
+    CHECK_EQ(bus.read8(0x1F801801u), 0x20u, "Getparam byte 1 mode");
+    bus.read8(0x1F801801u); bus.read8(0x1F801801u); bus.read8(0x1F801801u);
+    bus.write8(0x1F801800u, 1u);
+    bus.write8(0x1F801803u, 0x07u);
+
+    // Clear raw mode & stream LBA 0 then LBA 1 with BFRD kept high
+    bus.write8(0x1F801800u, 0u);
+    bus.write8(0x1F801802u, 0x00u);
+    bus.write8(0x1F801801u, 0x0Eu);
+    bus.write8(0x1F801800u, 1u);
+    bus.write8(0x1F801803u, 0x07u);
+
+    bus.write8(0x1F801800u, 0u);
+    bus.write8(0x1F801802u, 0x00u);
+    bus.write8(0x1F801802u, 0x02u);
+    bus.write8(0x1F801802u, 0x00u);
+    bus.write8(0x1F801801u, 0x02u); // Setloc LBA 0
+    bus.write8(0x1F801800u, 1u);
+    bus.write8(0x1F801803u, 0x07u);
+    bus.write8(0x1F801800u, 0u);
+    bus.write8(0x1F801801u, 0x06u); // ReadN
+    bus.write8(0x1F801800u, 1u);
+    bus.write8(0x1F801803u, 0x07u);
+
+    cdrom.step(50000u, irq);
+    bus.write8(0x1F801803u, 0x07u); // Ack INT1
+    bus.write8(0x1F801800u, 0u);
+    bus.write8(0x1F801801u, 0x11u); // GetlocP must report LBA 0 (00:02:00)
+    bus.read8(0x1F801801u); bus.read8(0x1F801801u);
+    bus.read8(0x1F801801u); bus.read8(0x1F801801u); bus.read8(0x1F801801u);
+    CHECK_EQ(bus.read8(0x1F801801u), 0x00u, "GetlocP AM = 00");
+    CHECK_EQ(bus.read8(0x1F801801u), 0x02u, "GetlocP AS = 02");
+    CHECK_EQ(bus.read8(0x1F801801u), 0x00u, "GetlocP AF = 00 (not +1 off)");
+    bus.write8(0x1F801800u, 1u);
+    bus.write8(0x1F801803u, 0x07u);
+
+    bus.write8(0x1F801800u, 0u);
+    bus.write8(0x1F801803u, 0x80u); // Keep BFRD = 1
+    CHECK_EQ(bus.read32(0x1F801802u), 0x44332211u, "32-bit CDROM FIFO read returns LBA 0 first word");
+
+    cdrom.step(50000u, irq);        // Read LBA 1 with BFRD still 1!
+    bus.write8(0x1F801800u, 1u);
+    bus.write8(0x1F801803u, 0x07u);
+    CHECK_EQ(bus.read32(0x1F801802u), 0x88776655u, "BFRD kept high still latches next sector LBA 1");
+    disc.unmount();
+}
+
 int main()
 {
     test_cdrom_disc_stream_and_dma3();
     test_spu_dma4_brr_adpcm_and_pwm();
     test_memcard_sio0_protocol_and_fat32_flush();
+    test_bugfix_regressions_fase4();
 
     if (g_failures == 0) {
         std::printf("[PASS] All Fase 4 subsystem tests passed cleanly.\n");

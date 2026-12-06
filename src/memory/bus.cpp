@@ -48,7 +48,12 @@ PS1Bus::PS1Bus()
       m_spu(nullptr),
       m_mdec(nullptr),
       m_pads{nullptr, nullptr},
-      m_memcards{nullptr, nullptr}
+      m_memcards{nullptr, nullptr},
+      m_joy_rx_byte(0xFF),
+      m_sio_device(0),
+      m_joy_has_rx(false),
+      m_joy_ack(false),
+      m_joy_irq(false)
 {
     reset();
 }
@@ -73,6 +78,23 @@ void PS1Bus::reset()
     m_sio_device = 0;
     m_joy_has_rx = false;
     m_joy_ack = false;
+    m_joy_irq = false;
+}
+
+void PS1Bus::connect_gpu(PS1GPU* gpu)
+{
+    m_gpu = gpu;
+    if (m_gpu) {
+        m_gpu->connect_irq(m_irq);
+    }
+}
+
+void PS1Bus::connect_irq(PS1::PS1IRQ* irq)
+{
+    m_irq = irq;
+    if (m_gpu) {
+        m_gpu->connect_irq(m_irq);
+    }
 }
 
 bool PS1Bus::load_bios(const u8* bios_data, u32 size)
@@ -285,7 +307,8 @@ u16 PS1Bus::read_io16(u32 paddr)
             return static_cast<u16>(val) | 0xFF00u;
         }
         if (reg == 0x04) {
-            u16 stat = 0x0005u | (m_joy_has_rx ? 0x0002u : 0x0000u) | (m_joy_ack ? 0x0080u : 0x0000u);
+            u16 stat = 0x0005u | (m_joy_has_rx ? 0x0002u : 0x0000u) |
+                       (m_joy_ack ? 0x0080u : 0x0000u) | (m_joy_irq ? 0x0200u : 0x0000u);
             m_joy_ack = false;
             return stat;
         }
@@ -334,6 +357,9 @@ u32 PS1Bus::read_io32(u32 paddr)
     if (paddr >= 0x1F801100 && paddr < 0x1F801130) {
         return m_timers ? m_timers->read(paddr - 0x1F801100) : 0;
     }
+    if (paddr == 0x1F801802u) {
+        return m_cdrom ? m_cdrom->read_data_word() : 0u;
+    }
     if (paddr >= 0x1F801800 && paddr < 0x1F801804) {
         return m_cdrom ? m_cdrom->read(paddr - 0x1F801800) : 0;
     }
@@ -378,13 +404,18 @@ void PS1Bus::write_io8(u32 paddr, u8 val)
             }
 
             if (m_sio_device == 1u && m_pads[port] && m_pads[port]->is_connected()) {
-                m_joy_rx_byte = m_pads[port]->exchange_byte(val);
-                m_joy_ack = true;
+                m_joy_rx_byte = m_pads[port]->exchange_byte(val, m_joy_ack);
             } else if (m_sio_device == 2u && m_memcards[port] && m_memcards[port]->is_attached()) {
                 m_joy_rx_byte = m_memcards[port]->exchange_byte(val, m_joy_ack);
             }
         }
         m_joy_has_rx = true;
+        if (m_joy_ack && (m_joy_ctrl & (1u << 12)) != 0u) {
+            m_joy_irq = true;
+            if (m_irq) {
+                m_irq->trigger(PS1::IRQ_CONTROLLER);
+            }
+        }
         return;
     }
     if (paddr >= 0x1F801044 && paddr < 0x1F801050) {
@@ -464,6 +495,7 @@ void PS1Bus::write_io16(u32 paddr, u16 val)
             m_joy_ctrl = val;
             if ((val & (1u << 4)) != 0u) {
                 m_joy_ack = false;
+                m_joy_irq = false;
             }
             if ((val & (1u << 6)) || !(val & (1u << 1))) {
                 if (m_pads[0]) m_pads[0]->reset_transfer();
@@ -474,6 +506,7 @@ void PS1Bus::write_io16(u32 paddr, u16 val)
                 m_joy_has_rx = false;
                 m_joy_rx_byte = 0xFF;
                 m_joy_ack = false;
+                m_joy_irq = false;
             }
         } else if (reg == 0x0E) {
             m_joy_baud = val;
@@ -518,7 +551,13 @@ void PS1Bus::write_io16(u32 paddr, u16 val)
     }
     if (paddr == 0x1F802040) {
         m_post_code = static_cast<u8>(val >> 8);
+        return;
     }
+    u32 aligned = paddr & ~3u;
+    u32 cur = read_io32(aligned);
+    u32 shift = (paddr & 2u) ? 16u : 0u;
+    u32 next = (cur & ~(0xFFFFu << shift)) | (static_cast<u32>(val) << shift);
+    write_io32(aligned, next);
 }
 
 void PS1Bus::write_io32(u32 paddr, u32 val)
@@ -574,5 +613,11 @@ void PS1Bus::write_io32(u32 paddr, u32 val)
     }
     if (paddr == 0x1F802040) {
         m_post_code = static_cast<u8>(val >> 8);
+        return;
     }
+    u32 aligned = paddr & ~3u;
+    u32 cur = read_io32(aligned);
+    u32 shift = (paddr & 2u) ? 16u : 0u;
+    u32 next = (cur & ~(0xFFFFu << shift)) | (static_cast<u32>(val) << shift);
+    write_io32(aligned, next);
 }

@@ -1,14 +1,20 @@
 #include "menu.h"
+#include "../cdrom/iso_reader.h"
 #include "../platform/runtime.h"
 
 namespace UI {
 
 namespace {
 
+static constexpr u32 MAX_SCAN_ENTRIES = 128u;
 static MenuItem                s_items[MAX_MENU_ITEMS];
-static Platform::FAT32FileInfo s_scan_buf[MAX_MENU_ITEMS];
+static Platform::FAT32FileInfo s_scan_buf[MAX_SCAN_ENTRIES];
+static char                    s_cue_bins[MAX_MENU_ITEMS][128];
+static char                    s_cue_stems[MAX_MENU_ITEMS][64];
+static u32                     s_cue_count = 0u;
 static u32                     s_item_count = 0u;
 static u16                     s_prev_buttons = 0xFFFFu;
+static char                    s_menu_cue_buf[2048];
 
 // Standard IBM BIOS 8x8 ASCII bitmap font (0x20..0x7E)
 static const u8 k_font8x8[95][8] = {
@@ -154,6 +160,33 @@ static bool ends_with_nocase(const char* str, const char* suffix) {
     return true;
 }
 
+static bool str_eq_nocase_menu(const char* a, const char* b) {
+    if (!a || !b) return false;
+    while (*a != '\0' && *b != '\0') {
+        if (to_lower_ch(*a) != to_lower_ch(*b)) return false;
+        ++a;
+        ++b;
+    }
+    return *a == '\0' && *b == '\0';
+}
+
+static void extract_stem(const char* name, char* out_stem, u32 cap) {
+    if (!out_stem || cap == 0u) return;
+    u32 len = str_len(name);
+    u32 dot = len;
+    for (u32 i = len; i > 0u; --i) {
+        if (name[i - 1u] == '.') {
+            dot = i - 1u;
+            break;
+        }
+    }
+    u32 n = (dot < cap - 1u) ? dot : (cap - 1u);
+    for (u32 i = 0; i < n; ++i) {
+        out_stem[i] = name[i];
+    }
+    out_stem[n] = '\0';
+}
+
 static bool is_supported_game_file(const char* name) {
     return ends_with_nocase(name, ".bin") ||
            ends_with_nocase(name, ".iso") ||
@@ -218,10 +251,41 @@ void GameMenu::init() {
         return;
     }
 
-    u32 found = Platform::FAT32Reader::list_directory("games", s_scan_buf, MAX_MENU_ITEMS);
+    u32 found = Platform::FAT32Reader::list_directory("games", s_scan_buf, MAX_SCAN_ENTRIES);
+    s_cue_count = 0u;
+    for (u32 i = 0; i < found && s_cue_count < MAX_MENU_ITEMS; ++i) {
+        if (s_scan_buf[i].is_directory || !ends_with_nocase(s_scan_buf[i].name, ".cue")) {
+            continue;
+        }
+        extract_stem(s_scan_buf[i].name, s_cue_stems[s_cue_count], sizeof(s_cue_stems[0]));
+        s_cue_bins[s_cue_count][0] = '\0';
+        u32 read_len = (s_scan_buf[i].file_size < sizeof(s_menu_cue_buf) - 1u)
+            ? s_scan_buf[i].file_size
+            : static_cast<u32>(sizeof(s_menu_cue_buf) - 1u);
+        if (read_len > 0u &&
+            Platform::FAT32Reader::read_file_chunk(s_scan_buf[i], 0u, reinterpret_cast<u8*>(s_menu_cue_buf), read_len)) {
+            s_menu_cue_buf[read_len] = '\0';
+            PS1::ISOReader::parse_cue_bin_filename(s_menu_cue_buf, read_len, s_cue_bins[s_cue_count], sizeof(s_cue_bins[0]));
+        }
+        ++s_cue_count;
+    }
+
     for (u32 i = 0; i < found && s_item_count < MAX_MENU_ITEMS; ++i) {
         if (s_scan_buf[i].is_directory || !is_supported_game_file(s_scan_buf[i].name)) {
             continue;
+        }
+        if (ends_with_nocase(s_scan_buf[i].name, ".bin") || ends_with_nocase(s_scan_buf[i].name, ".img")) {
+            char stem[64];
+            extract_stem(s_scan_buf[i].name, stem, sizeof(stem));
+            bool covered_by_cue = false;
+            for (u32 c = 0; c < s_cue_count; ++c) {
+                if ((s_cue_bins[c][0] != '\0' && str_eq_nocase_menu(s_scan_buf[i].name, s_cue_bins[c])) ||
+                    str_eq_nocase_menu(stem, s_cue_stems[c])) {
+                    covered_by_cue = true;
+                    break;
+                }
+            }
+            if (covered_by_cue) continue;
         }
         MenuItem& item = s_items[s_item_count++];
         copy_str(item.title, sizeof(item.title), s_scan_buf[i].name);

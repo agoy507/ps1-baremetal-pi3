@@ -12,7 +12,15 @@ static u8 s_cd_data_buf[2340] __attribute__((aligned(4)));
 } // namespace
 
 PS1CDROM::PS1CDROM() : m_disc(nullptr) {
+    m_region[0] = 'S'; m_region[1] = 'C'; m_region[2] = 'E'; m_region[3] = 'A';
     reset();
+}
+
+void PS1CDROM::set_region(const char* region_4char) {
+    if (!region_4char) return;
+    for (u32 i = 0; i < 4u && region_4char[i] != '\0'; ++i) {
+        m_region[i] = region_4char[i];
+    }
 }
 
 void PS1CDROM::reset() {
@@ -32,9 +40,13 @@ void PS1CDROM::reset() {
     m_seek_f = 0;
     m_target_lba = 0;
     m_cur_lba = 0;
+    m_last_read_lba = 0;
     m_seek_pending = false;
     m_reading = false;
     m_read_cycles = 0;
+    m_filter_file = 0;
+    m_filter_channel = 0;
+    memset(m_last_header, 0, sizeof(m_last_header));
     m_sector_len = 0;
     m_sector_valid = false;
     m_data_len = 0;
@@ -198,6 +210,16 @@ void PS1CDROM::execute_command(u8 cmd, PS1IRQ& irq) {
             }
             break;
 
+        case 0x07: // MotorOn
+            m_reading = false;
+            push_response(m_status);
+            m_if = 0x03;
+            m_status |= STATUS_MOTOR_ON;
+            push_delayed(m_status);
+            m_delayed_if = 0x02;
+            m_delay_cycles = 12000u;
+            break;
+
         case 0x08: // Stop
             m_reading = false;
             push_response(m_status);
@@ -238,11 +260,29 @@ void PS1CDROM::execute_command(u8 cmd, PS1IRQ& irq) {
             m_if = 0x03;
             break;
 
+        case 0x0D: // Setfilter
+            if (m_param_count >= 2) {
+                m_filter_file = m_param_fifo[0];
+                m_filter_channel = m_param_fifo[1];
+            }
+            push_response(m_status);
+            m_if = 0x03;
+            break;
+
         case 0x0E: // Setmode
             if (m_param_count >= 1) {
                 m_mode = m_param_fifo[0];
             }
             push_response(m_status);
+            m_if = 0x03;
+            break;
+
+        case 0x0F: // Getparam
+            push_response(m_status);
+            push_response(m_mode);
+            push_response(0x00u);
+            push_response(m_filter_file);
+            push_response(m_filter_channel);
             m_if = 0x03;
             break;
 
@@ -252,16 +292,22 @@ void PS1CDROM::execute_command(u8 cmd, PS1IRQ& irq) {
                 m_if = 0x05;
                 break;
             }
-            u8 m = 0, s = 0, f = 0;
-            ISOReader::lba_to_msf(m_cur_lba, m, s, f);
-            push_response(ISOReader::dec_to_bcd(m));
-            push_response(ISOReader::dec_to_bcd(s));
-            push_response(ISOReader::dec_to_bcd(f));
-            push_response(0x02u);
-            push_response(0x00u);
-            push_response(0x00u);
-            push_response(0x08u);
-            push_response(0x00u);
+            if (m_sector_valid) {
+                for (u32 i = 0; i < 8u; ++i) {
+                    push_response(m_last_header[i]);
+                }
+            } else {
+                u8 m = 0, s = 0, f = 0;
+                ISOReader::lba_to_msf(m_cur_lba, m, s, f);
+                push_response(ISOReader::dec_to_bcd(m));
+                push_response(ISOReader::dec_to_bcd(s));
+                push_response(ISOReader::dec_to_bcd(f));
+                push_response(0x02u);
+                push_response(0x00u);
+                push_response(0x00u);
+                push_response(0x08u);
+                push_response(0x00u);
+            }
             m_if = 0x03;
             break;
         }
@@ -272,9 +318,10 @@ void PS1CDROM::execute_command(u8 cmd, PS1IRQ& irq) {
                 m_if = 0x05;
                 break;
             }
+            u32 loc_lba = m_sector_valid ? m_last_read_lba : m_cur_lba;
             u8 am = 0, as = 0, af = 0;
-            ISOReader::lba_to_msf(m_cur_lba, am, as, af);
-            u32 rf_total = m_cur_lba;
+            ISOReader::lba_to_msf(loc_lba, am, as, af);
+            u32 rf_total = loc_lba;
             u8 rf = static_cast<u8>(rf_total % 75u);
             rf_total /= 75u;
             u8 rs = static_cast<u8>(rf_total % 60u);
@@ -348,10 +395,10 @@ void PS1CDROM::execute_command(u8 cmd, PS1IRQ& irq) {
                 push_delayed(0x00u);
                 push_delayed(0x20u);
                 push_delayed(0x00u);
-                push_delayed('S');
-                push_delayed('C');
-                push_delayed('E');
-                push_delayed('A');
+                push_delayed(static_cast<u8>(m_region[0]));
+                push_delayed(static_cast<u8>(m_region[1]));
+                push_delayed(static_cast<u8>(m_region[2]));
+                push_delayed(static_cast<u8>(m_region[3]));
                 m_delayed_if = 0x02;
             } else {
                 push_delayed(STATUS_ID_ERR);
@@ -427,8 +474,31 @@ void PS1CDROM::step(u32 cycles, PS1IRQ& irq) {
                     ? m_disc->read_sector_2340(m_cur_lba, s_cd_sector_buf)
                     : m_disc->read_sector_2048(m_cur_lba, s_cd_sector_buf);
                 if (ok) {
+                    m_last_read_lba = m_cur_lba;
                     m_sector_len = raw_2340 ? 2340u : 2048u;
                     m_sector_valid = true;
+                    if (raw_2340) {
+                        for (u32 i = 0; i < 8u; ++i) {
+                            m_last_header[i] = s_cd_sector_buf[i];
+                        }
+                    } else {
+                        u8 hm = 0, hs = 0, hf = 0;
+                        ISOReader::lba_to_msf(m_last_read_lba, hm, hs, hf);
+                        m_last_header[0] = ISOReader::dec_to_bcd(hm);
+                        m_last_header[1] = ISOReader::dec_to_bcd(hs);
+                        m_last_header[2] = ISOReader::dec_to_bcd(hf);
+                        m_last_header[3] = 0x02u;
+                        m_last_header[4] = 0x00u;
+                        m_last_header[5] = 0x00u;
+                        m_last_header[6] = 0x08u;
+                        m_last_header[7] = 0x00u;
+                    }
+                    if (m_bfrd && m_sector_len <= sizeof(s_cd_data_buf)) {
+                        memcpy(s_cd_data_buf, s_cd_sector_buf, m_sector_len);
+                        m_data_len = m_sector_len;
+                        m_data_pos = 0;
+                        m_data_ready = true;
+                    }
                     ++m_cur_lba;
                     m_read_cycles = (m_mode & 0x80u) ? 20000u : 40000u;
 

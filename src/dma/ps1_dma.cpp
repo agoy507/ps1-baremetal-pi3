@@ -90,10 +90,14 @@ void PS1DMA::write(u32 offset, u32 val, ::PS1Bus& bus, PS1IRQ& irq) {
         m_dpcr = val;
     } else if (offset == 0x74) {
         // Bits 24..30 are Write-1-to-Clear; bit 31 is read-only master flag
+        bool old_master = (m_dicr & (1u << 31)) != 0;
         u32 ack = val & 0x7F000000u;
         u32 flags = (m_dicr & 0x7F000000u) & ~ack;
         m_dicr = flags | (val & 0x00FF803Fu);
         update_dicr_master_flag();
+        if (!old_master && (m_dicr & (1u << 31)) != 0) {
+            irq.trigger(IRQ_DMA);
+        }
     }
 }
 
@@ -193,11 +197,18 @@ void PS1DMA::execute_spu(::PS1Bus& bus) {
     // Channel 4: SPU <-> RAM
     DMAChannel& ch = m_channels[4];
     PS1SPU* spu = bus.get_spu();
-    u32 bs = ch.block_ctrl & 0xFFFF;
-    u32 ba = (ch.block_ctrl >> 16) & 0xFFFF;
-    if (bs == 0) bs = 1;
-    if (ba == 0) ba = 1;
-    u32 words = bs * ba;
+    u32 sync_mode = (ch.ch_ctrl >> 9) & 0x03u;
+    u32 words = 0u;
+    if (sync_mode == 0u) {
+        words = ch.block_ctrl & 0xFFFFu;
+        if (words == 0u) words = 0x10000u;
+    } else {
+        u32 bs = ch.block_ctrl & 0xFFFFu;
+        u32 ba = (ch.block_ctrl >> 16) & 0xFFFFu;
+        if (bs == 0u) bs = 0x10000u;
+        if (ba == 0u) ba = 0x10000u;
+        words = bs * ba;
+    }
     s32 step = (ch.ch_ctrl & 2) ? -4 : 4;
     u32 addr = ch.base_addr & 0x1FFFFC;
     bool from_ram = (ch.ch_ctrl & 1) != 0;

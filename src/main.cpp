@@ -181,13 +181,30 @@ extern "C" void kernel_main()
 
     bool bios_from_sd = false;
     if (fat_ready) {
-        Platform::FAT32FileInfo sd_bios = {};
-        if (Platform::FAT32Reader::find_file("bios/SCPH7001.BIN", sd_bios) &&
-            !sd_bios.is_directory && sd_bios.file_size == BIOS_SIZE &&
-            Platform::FAT32Reader::read_file_chunk(sd_bios, 0u, s_bus.get_bios(), BIOS_SIZE)) {
-            s_bus.load_bios(s_bus.get_bios(), BIOS_SIZE);
-            bios_from_sd = true;
-            uart_puts("[BOOT] Loaded PS1 BIOS from SD card: bios/SCPH7001.BIN (512 KB).\n");
+        struct BiosCandidate {
+            const char* path;
+            const char* region;
+        };
+        static const BiosCandidate kBiosCandidates[] = {
+            {"bios/SCPH7001.BIN", "SCEA"},
+            {"bios/SCPH1001.BIN", "SCEA"},
+            {"bios/scph5501.bin", "SCEA"},
+            {"bios/scph5500.bin", "SCEI"},
+            {"bios/SCPH9002.BIN", "SCEE"}
+        };
+        for (const BiosCandidate& cand : kBiosCandidates) {
+            Platform::FAT32FileInfo sd_bios = {};
+            if (Platform::FAT32Reader::find_file(cand.path, sd_bios) &&
+                !sd_bios.is_directory && sd_bios.file_size == BIOS_SIZE &&
+                Platform::FAT32Reader::read_file_chunk(sd_bios, 0u, s_bus.get_bios(), BIOS_SIZE)) {
+                s_bus.load_bios(s_bus.get_bios(), BIOS_SIZE);
+                s_cdrom.set_region(cand.region);
+                bios_from_sd = true;
+                uart_puts("[BOOT] Loaded PS1 BIOS from SD card: ");
+                uart_puts(cand.path);
+                uart_puts(" (512 KB).\n");
+                break;
+            }
         }
     }
 
@@ -283,7 +300,9 @@ extern "C" void kernel_main()
                 s_gpu.get_display_start_y(),
                 s_gpu.get_display_width(),
                 s_gpu.get_display_height(),
-                true);
+                true,
+                s_gpu.is_display_disabled(),
+                s_gpu.is_24bit_mode());
         }
     }
 }

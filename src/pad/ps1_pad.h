@@ -43,6 +43,7 @@ public:
     bool is_connected() const { return m_connected; }
 
     u8 exchange_byte(u8 tx_byte);
+    u8 exchange_byte(u8 tx_byte, bool& out_ack);
 
 private:
     u16 m_buttons;

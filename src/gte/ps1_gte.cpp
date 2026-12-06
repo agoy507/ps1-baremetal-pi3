@@ -322,7 +322,8 @@ void PS1GTE::multiply_vec_matrix(const s16 matrix[3][3], const s32 tx[3], s16 vx
     }
 }
 
-void PS1GTE::cmd_rtps(int v_idx, bool lm, bool set_mac0) {
+void PS1GTE::cmd_rtps(int v_idx, bool sf, bool lm, bool set_mac0) {
+    int shift = sf ? 12 : 0;
     s16 vx = m_vxy[v_idx][0], vy = m_vxy[v_idx][1], vz = m_vz[v_idx];
     s64 mac3 = 0;
     for (int row = 0; row < 3; row++) {
@@ -331,7 +332,7 @@ void PS1GTE::cmd_rtps(int v_idx, bool lm, bool set_mac0) {
                   static_cast<s64>(m_rot_matrix[row][1]) * vy +
                   static_cast<s64>(m_rot_matrix[row][2]) * vz;
         check_mac(row + 1, acc);
-        m_mac[row + 1] = static_cast<s32>(acc >> 12);
+        m_mac[row + 1] = static_cast<s32>(acc >> shift);
         if (row < 2) m_ir[row + 1] = sat_ir(row + 1, m_mac[row + 1], lm);
         else         mac3 = acc;
     }
@@ -412,8 +413,8 @@ void PS1GTE::cmd_dpcs(bool sf, bool lm, bool use_rgb0) {
     u8 c[3] = { static_cast<u8>(src), static_cast<u8>(src >> 8), static_cast<u8>(src >> 16) };
     for (int i = 0; i < 3; i++) {
         s64 col = static_cast<s64>(c[i]) << 4;
-        s64 fc_diff = (static_cast<s64>(m_far_color[i]) << 12) - (col << 12);
-        s32 ir_tmp = sat_ir(i + 1, static_cast<s32>(fc_diff >> shift), false);
+        s64 fc_diff = check_mac(i + 1, (static_cast<s64>(m_far_color[i]) << 12) - (col << 12));
+        s32 ir_tmp = sat_ir(i + 1, static_cast<s32>(fc_diff >> 12), false);
         s64 acc = (col << 12) + static_cast<s64>(m_ir[0]) * ir_tmp;
         check_mac(i + 1, acc);
         m_mac[i + 1] = static_cast<s32>(acc >> shift);
@@ -427,8 +428,8 @@ void PS1GTE::cmd_intpl(bool sf, bool lm) {
     int shift = sf ? 12 : 0;
     for (int i = 0; i < 3; i++) {
         s64 ir_v = m_ir[i + 1];
-        s64 fc_diff = (static_cast<s64>(m_far_color[i]) << 12) - (ir_v << 12);
-        s32 tmp = sat_ir(i + 1, static_cast<s32>(fc_diff >> shift), false);
+        s64 fc_diff = check_mac(i + 1, (static_cast<s64>(m_far_color[i]) << 12) - (ir_v << 12));
+        s32 tmp = sat_ir(i + 1, static_cast<s32>(fc_diff >> 12), false);
         s64 acc = (ir_v << 12) + static_cast<s64>(m_ir[0]) * tmp;
         check_mac(i + 1, acc);
         m_mac[i + 1] = static_cast<s32>(acc >> shift);
@@ -455,6 +456,7 @@ void PS1GTE::cmd_nccs(int v_idx, bool sf, bool lm) {
     for (int i = 0; i < 3; i++) {
         u8 c = static_cast<u8>((m_rgbc >> (i * 8)) & 0xFF);
         s64 acc = (static_cast<s64>(c) * m_ir[i + 1]) << 4;
+        check_mac(i + 1, acc);
         m_mac[i + 1] = static_cast<s32>(acc >> shift);
         m_ir[i + 1] = sat_ir(i + 1, m_mac[i + 1], lm);
     }
@@ -471,9 +473,10 @@ void PS1GTE::cmd_ncds(int v_idx, bool sf, bool lm) {
         u8 c = static_cast<u8>((m_rgbc >> (i * 8)) & 0xFF);
         s64 r_ir = static_cast<s64>(c) << 4;
         s64 base = (r_ir * m_ir[i + 1]);
-        s64 fc_diff = (static_cast<s64>(m_far_color[i]) << 12) - base;
-        s32 tmp = sat_ir(i + 1, static_cast<s32>(fc_diff >> shift), false);
+        s64 fc_diff = check_mac(i + 1, (static_cast<s64>(m_far_color[i]) << 12) - base);
+        s32 tmp = sat_ir(i + 1, static_cast<s32>(fc_diff >> 12), false);
         s64 acc = base + static_cast<s64>(m_ir[0]) * tmp;
+        check_mac(i + 1, acc);
         m_mac[i + 1] = static_cast<s32>(acc >> shift);
         m_ir[i + 1] = sat_ir(i + 1, m_mac[i + 1], lm);
     }
@@ -487,6 +490,7 @@ void PS1GTE::cmd_cc(bool sf, bool lm) {
     for (int i = 0; i < 3; i++) {
         u8 c = static_cast<u8>((m_rgbc >> (i * 8)) & 0xFF);
         s64 acc = (static_cast<s64>(c) * m_ir[i + 1]) << 4;
+        check_mac(i + 1, acc);
         m_mac[i + 1] = static_cast<s32>(acc >> shift);
         m_ir[i + 1] = sat_ir(i + 1, m_mac[i + 1], lm);
     }
@@ -500,9 +504,10 @@ void PS1GTE::cmd_cdp(bool sf, bool lm) {
     for (int i = 0; i < 3; i++) {
         u8 c = static_cast<u8>((m_rgbc >> (i * 8)) & 0xFF);
         s64 base = (static_cast<s64>(c) << 4) * m_ir[i + 1];
-        s64 fc_diff = (static_cast<s64>(m_far_color[i]) << 12) - base;
-        s32 tmp = sat_ir(i + 1, static_cast<s32>(fc_diff >> shift), false);
+        s64 fc_diff = check_mac(i + 1, (static_cast<s64>(m_far_color[i]) << 12) - base);
+        s32 tmp = sat_ir(i + 1, static_cast<s32>(fc_diff >> 12), false);
         s64 acc = base + static_cast<s64>(m_ir[0]) * tmp;
+        check_mac(i + 1, acc);
         m_mac[i + 1] = static_cast<s32>(acc >> shift);
         m_ir[i + 1] = sat_ir(i + 1, m_mac[i + 1], lm);
     }
@@ -514,6 +519,7 @@ void PS1GTE::cmd_sqr(bool sf, bool lm) {
     int shift = sf ? 12 : 0;
     for (int i = 1; i <= 3; i++) {
         s64 acc = static_cast<s64>(m_ir[i]) * m_ir[i];
+        check_mac(i, acc);
         m_mac[i] = static_cast<s32>(acc >> shift);
         m_ir[i] = sat_ir(i, m_mac[i], lm);
     }
@@ -524,9 +530,10 @@ void PS1GTE::cmd_dcpl(bool sf, bool lm) {
     for (int i = 0; i < 3; i++) {
         u8 c = static_cast<u8>((m_rgbc >> (i * 8)) & 0xFF);
         s64 base = (static_cast<s64>(c) << 4) * m_ir[i + 1];
-        s64 fc_diff = (static_cast<s64>(m_far_color[i]) << 12) - base;
-        s32 tmp = sat_ir(i + 1, static_cast<s32>(fc_diff >> shift), false);
+        s64 fc_diff = check_mac(i + 1, (static_cast<s64>(m_far_color[i]) << 12) - base);
+        s32 tmp = sat_ir(i + 1, static_cast<s32>(fc_diff >> 12), false);
         s64 acc = base + static_cast<s64>(m_ir[0]) * tmp;
+        check_mac(i + 1, acc);
         m_mac[i + 1] = static_cast<s32>(acc >> shift);
         m_ir[i + 1] = sat_ir(i + 1, m_mac[i + 1], lm);
     }
@@ -571,7 +578,7 @@ void PS1GTE::execute_command(u32 cmd) {
     bool lm = (cmd & (1u << 10)) != 0;
 
     switch (opcode) {
-        case 0x01: cmd_rtps(0, lm, true); break;
+        case 0x01: cmd_rtps(0, sf, lm, true); break;
         case 0x06: cmd_nclip(); break;
         case 0x0C: cmd_op(sf, lm); break;
         case 0x10: cmd_dpcs(sf, lm, false); break;
@@ -590,9 +597,9 @@ void PS1GTE::execute_command(u32 cmd) {
         case 0x2D: cmd_avsz(false); break;
         case 0x2E: cmd_avsz(true); break;
         case 0x30:
-            cmd_rtps(0, lm, false);
-            cmd_rtps(1, lm, false);
-            cmd_rtps(2, lm, true);
+            cmd_rtps(0, sf, lm, false);
+            cmd_rtps(1, sf, lm, false);
+            cmd_rtps(2, sf, lm, true);
             break;
         case 0x3D: cmd_gpf(sf, lm, false); break;
         case 0x3E: cmd_gpf(sf, lm, true); break;

@@ -49,6 +49,8 @@ constexpr u32 C1_CLK_INTLEN    = 1u << 0;
 constexpr u32 C1_CLK_STABLE    = 1u << 1;
 constexpr u32 C1_CLK_EN        = 1u << 2;
 constexpr u32 C1_SRST_HC       = 1u << 24;
+constexpr u32 C1_SRST_CMD      = 1u << 25;
+constexpr u32 C1_SRST_DAT      = 1u << 26;
 constexpr u32 C1_DATA_TO_SHIFT = 16u;
 
 constexpr u32 INT_CMD_DONE     = 1u << 0;
@@ -191,7 +193,8 @@ static bool set_sd_clock(u32 base_clk_hz, u32 target_hz) {
 
 static bool send_command(u32 cmd_idx, u32 flags, u32 arg, u32* out_resp0 = nullptr) {
     u32 inhibit_mask = SR_CMD_INHIBIT;
-    if ((flags & CMD_ISDATA) != 0u || (flags & CMD_RSP_48B) == CMD_RSP_48B) {
+    bool has_r1b = (flags & CMD_RSP_48B) == CMD_RSP_48B;
+    if ((flags & CMD_ISDATA) != 0u || has_r1b) {
         inhibit_mask |= SR_DAT_INHIBIT;
     }
     if (!wait_reg_mask_clear(EMMC_STATUS, inhibit_mask, 100000u)) {
@@ -204,11 +207,23 @@ static bool send_command(u32 cmd_idx, u32 flags, u32 arg, u32* out_resp0 = nullp
 
     if (!wait_interrupt_flag(INT_CMD_DONE, 200000u)) {
         mmio_write32(EMMC_INTERRUPT, 0xFFFFFFFFu);
+        mmio_write32(EMMC_CONTROL1, mmio_read32(EMMC_CONTROL1) | C1_SRST_CMD);
+        wait_reg_mask_clear(EMMC_CONTROL1, C1_SRST_CMD, 50000u);
         return false;
     }
 
     u32 resp0 = mmio_read32(EMMC_RESP0);
     mmio_write32(EMMC_INTERRUPT, INT_CMD_DONE);
+
+    if (has_r1b && (flags & CMD_ISDATA) == 0u) {
+        if (!wait_interrupt_flag(INT_DATA_DONE, 200000u)) {
+            mmio_write32(EMMC_INTERRUPT, 0xFFFFFFFFu);
+            mmio_write32(EMMC_CONTROL1, mmio_read32(EMMC_CONTROL1) | C1_SRST_DAT);
+            wait_reg_mask_clear(EMMC_CONTROL1, C1_SRST_DAT, 50000u);
+            return false;
+        }
+        mmio_write32(EMMC_INTERRUPT, INT_DATA_DONE);
+    }
 
     if (out_resp0) {
         *out_resp0 = resp0;

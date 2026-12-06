@@ -153,6 +153,8 @@ void draw_fill_rect(GPUEnv& env, u32 color24, u32 xy_word, u32 wh_word)
 
 void copy_vram_to_vram(GPUEnv& env, u32 src_xy, u32 dst_xy, u32 wh)
 {
+    static u16 row_buf[1024];
+
     u32 sx = src_xy & 0x3FFu;
     u32 sy = (src_xy >> 16) & 0x1FFu;
     u32 dx = dst_xy & 0x3FFu;
@@ -160,17 +162,30 @@ void copy_vram_to_vram(GPUEnv& env, u32 src_xy, u32 dst_xy, u32 wh)
     u32 w  = ((wh & 0x3FFu) == 0) ? 1024u : (wh & 0x3FFu);
     u32 h  = (((wh >> 16) & 0x1FFu) == 0) ? 512u : ((wh >> 16) & 0x1FFu);
 
-    for (u32 cy = 0; cy < h; cy++) {
+    u32 dy_dist = (dy - sy) & 511u;
+    bool reverse_y = (dy_dist > 0u && dy_dist < h);
+
+    for (u32 step_y = 0; step_y < h; step_y++) {
+        u32 cy = reverse_y ? (h - 1u - step_y) : step_y;
         u32 vsy = (sy + cy) & 511u;
         u32 vdy = (dy + cy) & 511u;
+
         for (u32 cx = 0; cx < w; cx++) {
-            u16 px = env.vram[vsy * 1024u + ((sx + cx) & 1023u)];
+            row_buf[cx] = env.vram[vsy * 1024u + ((sx + cx) & 1023u)];
+        }
+        for (u32 cx = 0; cx < w; cx++) {
+            u16 px = row_buf[cx];
             u32 didx = vdy * 1024u + ((dx + cx) & 1023u);
             if (env.mask_check && (env.vram[didx] & 0x8000u)) continue;
             if (env.mask_set) px |= 0x8000u;
             env.vram[didx] = px;
         }
     }
+}
+
+static inline bool is_top_left(const Vertex& a, const Vertex& b)
+{
+    return (a.y > b.y) || (a.y == b.y && b.x > a.x);
 }
 
 static inline s32 edge_fn(const Vertex& a, const Vertex& b, s32 px, s32 py)
@@ -219,13 +234,16 @@ void draw_triangle(GPUEnv& env, const Vertex v[3], bool textured, bool gouraud, 
     if (max_y > env.clip_y2) max_y = env.clip_y2;
 
     u16 flat_color = rgb888_to_bgr555(tri[0].r, tri[0].g, tri[0].b);
+    s32 bias0 = is_top_left(tri[1], tri[2]) ? 0 : -1;
+    s32 bias1 = is_top_left(tri[2], tri[0]) ? 0 : -1;
+    s32 bias2 = is_top_left(tri[0], tri[1]) ? 0 : -1;
 
     for (s32 y = min_y; y <= max_y; y++) {
         for (s32 x = min_x; x <= max_x; x++) {
             s32 w0 = edge_fn(tri[1], tri[2], x, y);
             s32 w1 = edge_fn(tri[2], tri[0], x, y);
             s32 w2 = edge_fn(tri[0], tri[1], x, y);
-            if (w0 < 0 || w1 < 0 || w2 < 0) continue;
+            if (w0 + bias0 < 0 || w1 + bias1 < 0 || w2 + bias2 < 0) continue;
 
             u8 vr = tri[0].r, vg = tri[0].g, vb = tri[0].b;
             if (gouraud) {
@@ -266,10 +284,12 @@ void draw_rect(GPUEnv& env, const Vertex& tl, s32 w, s32 h, bool textured, bool 
     u16 flat_color = rgb888_to_bgr555(tl.r, tl.g, tl.b);
 
     for (s32 y = cy0; y <= cy1; y++) {
-        s32 tv = tl.v + (y - y0);
+        s32 ry = y - y0;
+        s32 tv = env.tex_rect_flip_y ? (tl.v - ry) : (tl.v + ry);
         for (s32 x = cx0; x <= cx1; x++) {
             if (textured) {
-                s32 tu = tl.u + (x - x0);
+                s32 rx = x - x0;
+                s32 tu = env.tex_rect_flip_x ? (tl.u - rx) : (tl.u + rx);
                 u16 texel = sample_texture(env, tu, tv);
                 if (texel == 0x0000u) continue;
                 u16 col = modulate_texel(texel, tl.r, tl.g, tl.b, raw_tex);

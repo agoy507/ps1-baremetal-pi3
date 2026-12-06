@@ -25,6 +25,7 @@ struct SPUVoice {
     bool releasing;
     bool end_flag;
     bool stop_on_wrap;
+    bool repeat_addr_written;
 };
 
 class PS1SPU {

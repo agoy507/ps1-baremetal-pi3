@@ -23,6 +23,7 @@ public:
     void reset();
 
     void connect_disc(CDDiscImage* disc) { m_disc = disc; }
+    void set_region(const char* region_4char);
     bool has_disc() const { return m_disc != nullptr && m_disc->is_mounted(); }
 
     u8   read(u32 offset);
@@ -58,9 +59,14 @@ private:
     u8   m_seek_m, m_seek_s, m_seek_f;
     u32  m_target_lba;
     u32  m_cur_lba;
+    u32  m_last_read_lba;
     bool m_seek_pending;
     bool m_reading;
     u32  m_read_cycles;
+    u8   m_filter_file;
+    u8   m_filter_channel;
+    u8   m_last_header[8];
+    char m_region[4];
 
     // Sector staging & Data FIFO metadata (actual 2340B buffers in .bss)
     u32  m_sector_len;

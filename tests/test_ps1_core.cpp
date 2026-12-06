@@ -363,7 +363,7 @@ static void test_gte_near_camera_rtps()
     m.gte.write_control(7, 512);   // TRZ = 512
     m.gte.write_data(0, (static_cast<u32>(16) << 16) | 32u); // VXY0 = (32, 16)
     m.gte.write_data(1, 0);        // VZ0 = 0
-    m.gte.execute_command(0x01);   // RTPS
+    m.gte.execute_command(0x00180001u);   // RTPS (sf=1)
     u32 sxy2 = m.gte.read_data(14);
     s16 sx = static_cast<s16>(sxy2 & 0xFFFFu);
     s16 sy = static_cast<s16>(sxy2 >> 16);
@@ -758,6 +758,98 @@ static void test_game_menu_scan_input_and_render()
     Platform::SDDriver::clear_mock_backend();
 }
 
+static void test_bugfix_regressions_core()
+{
+    // 1. MIPS reset sets BEV=1 (bit 22) in COP0 SR
+    TestMachine m;
+    CHECK_EQ(m.cpu.get_cop0(12), 0x00400000u, "MIPS reset sets COP0 SR.BEV=1");
+
+    // 2. GTE DPCS sf=0 must shift fc_diff by 12 (not by shift=0)
+    m.gte.reset();
+    m.gte.write_data(6, 0x00102030u);    // RGBC: R=0x30, G=0x20, B=0x10
+    m.gte.write_data(8, 0x0800);         // IR0 = 0x0800 (0.5)
+    m.gte.write_control(21, 0x0100);     // RFC = 0x100
+    m.gte.write_control(22, 0x0100);     // GFC = 0x100
+    m.gte.write_control(23, 0x0100);     // BFC = 0x100
+    m.gte.execute_command(0x10u);        // DPCS with sf=0
+    // col_r = 0x30<<4 = 0x300; fc_diff>>12 = 0x100 - 0x300 = -0x200; mac1 = (0x300<<12) + 0x800*(-0x200) = 0x200000
+    CHECK_EQ(static_cast<u32>(m.gte.read_data(25)), 0x00200000u, "GTE DPCS sf=0 MAC1 uses >>12 for fc_diff");
+
+    // 3. GPU GP0(1Fh) triggers IRQ_GPU & GP1(00h) preserves VRAM while disabling display
+    m.gpu.write_gp0(0x020000FFu);
+    m.gpu.write_gp0(0x00000000u);
+    m.gpu.write_gp0(0x00040010u);
+    CHECK_EQ(m.gpu.get_vram()[0], 31u, "GPU FillRect before GP1(00h)");
+    m.gpu.write_gp0(0x1F000000u);
+    CHECK_TRUE((m.irq.read(0x00u) & PS1::IRQ_GPU) != 0u, "GP0(1Fh) triggers IRQ_GPU");
+    m.gpu.write_gp1(0x00000000u);
+    CHECK_TRUE(m.gpu.is_display_disabled(), "GP1(00h) sets display disabled bit");
+    CHECK_EQ(m.gpu.get_vram()[0], 31u, "GP1(00h) preserves VRAM contents");
+
+    // 4. GPU overlapping VRAM-to-VRAM copy downward does not corrupt pixels
+    m.gpu.reset();
+    for (u32 y = 0; y < 4u; ++y) {
+        m.gpu.write_gp0(0xA0000000u);
+        m.gpu.write_gp0((y << 16) | 0u);
+        m.gpu.write_gp0((1u << 16) | 2u);
+        m.gpu.write_gp0(static_cast<u32>(0x1000u + y) | (static_cast<u32>(0x2000u + y) << 16));
+    }
+    m.gpu.write_gp0(0x80000000u);
+    m.gpu.write_gp0(0x00000000u); // src (0,0)
+    m.gpu.write_gp0(0x00020000u); // dst (0,2) overlapping rows 2..3
+    m.gpu.write_gp0(0x00040002u); // w=2, h=4
+    CHECK_EQ(m.gpu.get_vram()[2u * VRAM_WIDTH + 0u], 0x1000u, "Overlap copy row 2 matches original row 0");
+    CHECK_EQ(m.gpu.get_vram()[5u * VRAM_WIDTH + 1u], 0x2003u, "Overlap copy row 5 matches original row 3");
+
+    // 5. Framebuffer 24-bit decode & display-disabled blanking
+    std::vector<u32> out_buf(SCREEN_720P_WIDTH * SCREEN_720P_HEIGHT, 0u);
+    std::vector<u16> vram24(VRAM_SIZE, 0u);
+    u8* vram_b = reinterpret_cast<u8*>(vram24.data());
+    vram_b[0] = 0xAAu; vram_b[1] = 0x55u; vram_b[2] = 0x12u; // RGB888 at (0,0)
+    Framebuffer720p fb;
+    fb.init_for_buffer(out_buf.data(), SCREEN_720P_WIDTH * 4u);
+    fb.blit_ps1_frame(vram24.data(), 0u, 0u, 320u, 240u, false, false, true);
+    CHECK_EQ(out_buf[PILLARBOX_OFFSET_X], 0xFFAA5512u, "Framebuffer 24-bit mode RGB888 decode");
+    fb.blit_ps1_frame(vram24.data(), 0u, 0u, 320u, 240u, false, true, true);
+    CHECK_EQ(out_buf[PILLARBOX_OFFSET_X], 0xFF000000u, "Framebuffer display_disabled outputs black");
+
+    // 6. Timer target==0 IRQ & bit 10 update
+    m.timers.reset();
+    m.irq.reset();
+    m.timers.write(0x08u, 0u, m.irq);     // Target = 0
+    m.timers.write(0x04u, 0x0018u, m.irq);// Reset on target + IRQ on target
+    m.timers.step_cycles(1u, m.irq);
+    CHECK_TRUE((m.irq.read(0x00u) & PS1::IRQ_TIMER0) != 0u, "Timer target=0 fires IRQ");
+    CHECK_TRUE((m.timers.read(0x04u) & (1u << 10)) == 0u, "Timer pulse IRQ clears bit 10");
+
+    // 7. GameMenu CUE+BIN deduplication keeps .cue only
+    MockSDImage disk(4096u);
+    build_test_fat32_disk(disk);
+    constexpr u32 kDataLba = 2048u + 32u + 2u * 16u;
+    auto cl_lba = [&](u32 c) { return kDataLba + (c - 2u) * 4u; };
+    const char cue_sfn[11] = {'C','R','A','S','H','B','~','1','C','U','E'};
+    u8 cue_sum = MockSDImage::sfn_sum(cue_sfn);
+    disk.write_lfn(cl_lba(3u), 6u, 0x42u, cue_sum, "ot (USA).cue");
+    disk.write_lfn(cl_lba(3u), 7u, 0x01u, cue_sum, "Crash Bandico");
+    disk.write_dirent(cl_lba(3u), 8u, cue_sfn, 0x20u, 10u, 64u);
+    const char cue_txt[] = "FILE \"Crash Bandicoot (USA).bin\" BINARY\n";
+    std::memcpy(&disk.sectors[cl_lba(10u) * 512u], cue_txt, sizeof(cue_txt) - 1u);
+    disk.sectors[(2048u + 32u) * 512u + 10u * 4u + 0u] = 0xFFu;
+    disk.sectors[(2048u + 32u) * 512u + 10u * 4u + 1u] = 0xFFu;
+    disk.sectors[(2048u + 32u) * 512u + 10u * 4u + 2u] = 0xFFu;
+    disk.sectors[(2048u + 32u) * 512u + 10u * 4u + 3u] = 0x0Fu;
+
+    Platform::SDDriver::set_mock_backend(MockSDImage::read_cb, MockSDImage::write_cb, &disk);
+    CHECK_TRUE(Platform::FAT32Reader::mount(), "Mount FAT32 for CUE dedup regression");
+    UI::GameMenu::init();
+    CHECK_EQ(UI::GameMenu::get_item_count(), 3u, "GameMenu deduplicates Crash .bin when .cue is present");
+    CHECK_TRUE(UI::GameMenu::get_item(2u) != nullptr &&
+               std::strcmp(UI::GameMenu::get_item(2u)->title, "Crash Bandicoot (USA).cue") == 0,
+               "GameMenu retains .cue entry instead of .bin");
+    Platform::FAT32Reader::unmount();
+    Platform::SDDriver::clear_mock_backend();
+}
+
 int main()
 {
     test_mips_alu_shifts_mult_div();
@@ -773,6 +865,7 @@ int main()
     test_dual_pad_and_gpio_packet_decode();
     test_fat32_mount_lfn_list_read_write();
     test_game_menu_scan_input_and_render();
+    test_bugfix_regressions_core();
 
     if (g_failures == 0) {
         std::printf("[PASS] All PS1 core unit tests passed cleanly.\n");

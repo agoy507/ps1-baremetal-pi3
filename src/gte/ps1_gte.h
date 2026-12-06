@@ -58,7 +58,7 @@ private:
     u32 divide_unr(u16 h, u16 sz3);
     void update_flag_msb();
 
-    void cmd_rtps(int v_idx, bool lm, bool set_mac0);
+    void cmd_rtps(int v_idx, bool sf, bool lm, bool set_mac0);
     void cmd_mvmva(u32 cmd);
     void cmd_nclip();
     void cmd_op(bool sf, bool lm);

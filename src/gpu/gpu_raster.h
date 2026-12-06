@@ -20,6 +20,8 @@ struct GPUEnv {
     s32 off_y;
     bool mask_set;
     bool mask_check;
+    bool tex_rect_flip_x;
+    bool tex_rect_flip_y;
 };
 
 struct Vertex {

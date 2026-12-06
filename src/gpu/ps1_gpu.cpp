@@ -1,4 +1,5 @@
 #include "ps1_gpu.h"
+#include "../irq/ps1_irq.h"
 #include "../platform/runtime.h"
 
 u16 PS1GPU::s_vram[VRAM_SIZE] __attribute__((aligned(4)));
@@ -10,7 +11,7 @@ static inline s32 sign_ext_11(u32 val)
     return raw;
 }
 
-PS1GPU::PS1GPU()
+PS1GPU::PS1GPU() : m_irq(nullptr)
 {
     reset();
 }
@@ -18,7 +19,12 @@ PS1GPU::PS1GPU()
 void PS1GPU::reset()
 {
     memset(s_vram, 0, VRAM_SIZE * sizeof(u16));
+    soft_reset_gp1();
+    m_gpustat = 0x1C002000u;
+}
 
+void PS1GPU::soft_reset_gp1()
+{
     m_env.vram = s_vram;
     m_env.texpage = 0;
     m_env.clut = 0;
@@ -34,9 +40,11 @@ void PS1GPU::reset()
     m_env.off_y = 0;
     m_env.mask_set = false;
     m_env.mask_check = false;
+    m_env.tex_rect_flip_x = false;
+    m_env.tex_rect_flip_y = false;
 
-    // Ready bits 26, 27, 28 + bit 13 (interlace field)
-    m_gpustat = 0x1C002000u;
+    // Ready bits 26, 27, 28 + bit 23 (display disabled) + bit 13 (interlace field)
+    m_gpustat = 0x1C802000u;
     m_gpuread = 0;
     m_display_start_x = 0;
     m_display_start_y = 0;
@@ -115,8 +123,8 @@ void PS1GPU::execute_gp1_command(u32 val)
 {
     u8 opcode = (val >> 24) & 0xFFu;
     switch (opcode) {
-        case 0x00: // Reset GPU
-            reset();
+        case 0x00: // Reset GPU (preserves VRAM)
+            soft_reset_gp1();
             break;
         case 0x01: // Reset Command Buffer
             m_gp0_mode = GP0Mode::Command;
@@ -323,6 +331,9 @@ void PS1GPU::execute_gp0_command()
         PS1GPU_Raster::draw_fill_rect(m_env, m_gp0_cmd_words[0], m_gp0_cmd_words[1], m_gp0_cmd_words[2]);
     } else if (opcode == 0x1F) {
         m_gpustat |= (1u << 24);
+        if (m_irq) {
+            m_irq->trigger(PS1::IRQ_GPU);
+        }
     } else if (opcode >= 0x20 && opcode <= 0x3F) {
         execute_gp0_polygon(opcode);
     } else if (opcode >= 0x40 && opcode <= 0x5F) {
@@ -443,6 +454,8 @@ void PS1GPU::execute_gp0_env(u8 opcode, u32 word)
     switch (opcode) {
         case 0xE1:
             m_env.texpage = static_cast<u16>(word & 0x9FFu);
+            m_env.tex_rect_flip_x = (word & (1u << 12)) != 0u;
+            m_env.tex_rect_flip_y = (word & (1u << 13)) != 0u;
             m_gpustat = (m_gpustat & ~0x87FFu) | (word & 0x7FFu) | ((word & 0x800u) << 4);
             break;
         case 0xE2:
@@ -453,11 +466,11 @@ void PS1GPU::execute_gp0_env(u8 opcode, u32 word)
             break;
         case 0xE3:
             m_env.clip_x1 = static_cast<s32>(word & 0x3FFu);
-            m_env.clip_y1 = static_cast<s32>((word >> 10) & 0x3FFu);
+            m_env.clip_y1 = static_cast<s32>((word >> 10) & 0x1FFu);
             break;
         case 0xE4:
             m_env.clip_x2 = static_cast<s32>(word & 0x3FFu);
-            m_env.clip_y2 = static_cast<s32>((word >> 10) & 0x3FFu);
+            m_env.clip_y2 = static_cast<s32>((word >> 10) & 0x1FFu);
             break;
         case 0xE5:
             m_env.off_x = sign_ext_11(word & 0x7FFu);
@@ -466,6 +479,7 @@ void PS1GPU::execute_gp0_env(u8 opcode, u32 word)
         case 0xE6:
             m_env.mask_set   = (word & 1u) != 0;
             m_env.mask_check = (word & 2u) != 0;
+            m_gpustat = (m_gpustat & ~(3u << 11)) | ((word & 3u) << 11);
             break;
         default:
             break;

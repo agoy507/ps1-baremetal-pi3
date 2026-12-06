@@ -16,6 +16,7 @@ void MIPSCore::reset()
     memset(m_regs, 0, sizeof(m_regs));
     memset(m_cop0_regs, 0, sizeof(m_cop0_regs));
 
+    m_cop0_regs[12] = 0x00400000u; // BEV = 1 (boot exception vector 0xBFC00180)
     m_cop0_regs[15] = 0x00000002u; // R3000A Processor ID
     m_pc = RESET_VECTOR;
     m_next_pc = RESET_VECTOR + 4;

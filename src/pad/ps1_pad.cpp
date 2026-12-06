@@ -13,7 +13,7 @@ void PS1Pad::reset() {
     m_right_x = 0x80;
     m_right_y = 0x80;
     m_state = 0;
-    m_is_analog = true;
+    m_is_analog = false;
     m_connected = true;
 }
 
@@ -44,6 +44,12 @@ void PS1Pad::set_analog_right(u8 x, u8 y) {
 }
 
 u8 PS1Pad::exchange_byte(u8 tx_byte) {
+    bool ack = false;
+    return exchange_byte(tx_byte, ack);
+}
+
+u8 PS1Pad::exchange_byte(u8 tx_byte, bool& out_ack) {
+    out_ack = false;
     if (!m_connected) {
         m_state = 0;
         return 0xFF;
@@ -64,12 +70,14 @@ u8 PS1Pad::exchange_byte(u8 tx_byte) {
         case 0:
             if (tx_byte == 0x01) {
                 m_state = 1;
+                out_ack = true;
             }
             return 0xFF;
             
         case 1:
             if (tx_byte == 0x42) {
                 m_state = 2;
+                out_ack = true;
                 return m_is_analog ? 0x73 : 0x41;
             }
             m_state = 0;
@@ -77,30 +85,42 @@ u8 PS1Pad::exchange_byte(u8 tx_byte) {
             
         case 2:
             m_state = 3;
+            out_ack = true;
             return 0x5A;
             
         case 3:
             m_state = 4;
+            out_ack = true;
             return static_cast<u8>(m_buttons & 0xFF);
             
         case 4:
-            m_state = m_is_analog ? 5 : 0;
+            if (m_is_analog) {
+                m_state = 5;
+                out_ack = true;
+            } else {
+                m_state = 0;
+                out_ack = false;
+            }
             return static_cast<u8>((m_buttons >> 8) & 0xFF);
             
         case 5:
             m_state = 6;
+            out_ack = true;
             return m_right_x;
             
         case 6:
             m_state = 7;
+            out_ack = true;
             return m_right_y;
             
         case 7:
             m_state = 8;
+            out_ack = true;
             return m_left_x;
             
         case 8:
             m_state = 0;
+            out_ack = false;
             return m_left_y;
             
         default:

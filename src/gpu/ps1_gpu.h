@@ -4,6 +4,10 @@
 #include "../types.h"
 #include "gpu_raster.h"
 
+namespace PS1 {
+    class PS1IRQ;
+}
+
 #define VRAM_WIDTH  1024
 #define VRAM_HEIGHT 512
 #define VRAM_SIZE   (VRAM_WIDTH * VRAM_HEIGHT) // 1MB 16-bit VRAM
@@ -15,6 +19,7 @@ public:
     ~PS1GPU() = default;
 
     void reset();
+    void connect_irq(PS1::PS1IRQ* irq) { m_irq = irq; }
 
     // I/O Register reads & writes ($1F801810 / $1F801814)
     u32  read_gpuread();
@@ -31,6 +36,8 @@ public:
     u32 get_display_height() const  { return m_display_height; }
     u32 get_display_start_x() const { return m_display_start_x; }
     u32 get_display_start_y() const { return m_display_start_y; }
+    bool is_display_disabled() const { return (m_gpustat & (1u << 23)) != 0u; }
+    bool is_24bit_mode() const       { return (m_gpustat & (1u << 21)) != 0u; }
     u64 get_gp0_count() const       { return m_gp0_executed; }
 
 private:
@@ -42,6 +49,7 @@ private:
 
     static u16 s_vram[VRAM_SIZE] __attribute__((aligned(4)));
 
+    PS1::PS1IRQ* m_irq;
     PS1GPU_Raster::GPUEnv m_env;
 
     u32  m_gpustat;
@@ -85,6 +93,7 @@ private:
     void execute_gp0_rect(u8 opcode);
     void execute_gp0_env(u8 opcode, u32 word);
     void execute_gp1_command(u32 cmd);
+    void soft_reset_gp1();
     void update_gpustat_dma();
 
     PS1GPU_Raster::Vertex parse_vertex(u32 color24, u32 xy_word, u32 uv_word) const;

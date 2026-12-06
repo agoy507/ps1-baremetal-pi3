@@ -28,12 +28,26 @@ void PS1Timers::advance_channel(int idx, u32 ticks, PS1IRQ& irq) {
     bool irq_on_target = (ch.mode & (1 << 4)) != 0;
     bool irq_on_overflow = (ch.mode & (1 << 5)) != 0;
     bool repeat_irq = (ch.mode & (1 << 6)) != 0;
+    bool toggle_irq = (ch.mode & (1 << 7)) != 0;
 
-    if (old_counter < ch.target && new_counter >= ch.target) {
-        ch.mode |= (1 << 11); // Reached Target flag
-        if (irq_on_target && (repeat_irq || !ch.irq_fired)) {
+    auto fire_timer_irq = [&]() {
+        if (repeat_irq || !ch.irq_fired) {
             irq.trigger(irq_type);
             ch.irq_fired = true;
+            if (toggle_irq) {
+                ch.mode ^= (1u << 10);
+            } else {
+                ch.mode &= ~(1u << 10);
+            }
+        }
+    };
+
+    bool hit_target = (ch.target == 0 && old_counter == 0) ||
+                      (old_counter < ch.target && new_counter >= ch.target);
+    if (hit_target) {
+        ch.mode |= (1 << 11); // Reached Target flag
+        if (irq_on_target) {
+            fire_timer_irq();
         }
         if (target_reset) {
             new_counter = (ch.target > 0) ? (new_counter % ch.target) : 0;
@@ -42,11 +56,19 @@ void PS1Timers::advance_channel(int idx, u32 ticks, PS1IRQ& irq) {
 
     if (new_counter > 0xFFFF) {
         ch.mode |= (1 << 12); // Reached Overflow flag
-        if (irq_on_overflow && (repeat_irq || !ch.irq_fired)) {
-            irq.trigger(irq_type);
-            ch.irq_fired = true;
+        if (irq_on_overflow) {
+            fire_timer_irq();
         }
         new_counter &= 0xFFFF;
+        if (!hit_target && ch.target > 0 && new_counter >= ch.target) {
+            ch.mode |= (1 << 11);
+            if (irq_on_target) {
+                fire_timer_irq();
+            }
+            if (target_reset) {
+                new_counter %= ch.target;
+            }
+        }
     }
 
     ch.counter = static_cast<u16>(new_counter);

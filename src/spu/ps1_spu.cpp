@@ -14,6 +14,10 @@ static s32 clamp_s16(s32 v) {
 }
 
 static s32 decode_voice_vol(u16 reg) {
+    if ((reg & 0x8000u) != 0u) {
+        // Sweep mode: clamp to safe positive level instead of treating control bits as signed volume
+        return ((reg & 0x4000u) != 0u) ? 0x3FFFu : 0x7FFEu;
+    }
     // Fixed volume mode: bit 15 = 0 -> signed 15-bit in bits 0..14 (double on hardware)
     s16 signed_15 = static_cast<s16>(static_cast<u16>(reg << 1));
     return static_cast<s32>(signed_15);
@@ -48,6 +52,7 @@ void PS1SPU::reset() {
         m_voices[i].releasing = false;
         m_voices[i].end_flag = false;
         m_voices[i].stop_on_wrap = false;
+        m_voices[i].repeat_addr_written = false;
     }
     memset(m_regs, 0, sizeof(m_regs));
     m_spu_stat = 0;
@@ -64,8 +69,10 @@ void PS1SPU::trigger_voices(u32 mask) {
     for (u32 i = 0; i < 24u; ++i) {
         if ((mask & (1u << i)) == 0u) continue;
         SPUVoice& v = m_voices[i];
-        v.cur_addr = (static_cast<u32>(v.start_addr) << 3) & 0x7FFF0u;
-        v.repeat_addr = v.start_addr;
+        v.cur_addr = (static_cast<u32>(v.start_addr) << 3) & 0x7FFF8u;
+        if (!v.repeat_addr_written) {
+            v.repeat_addr = v.start_addr;
+        }
         v.pitch_counter = 0;
         v.sample_idx = 28u;
         v.adpcm_old1 = 0;
@@ -91,7 +98,7 @@ void PS1SPU::decode_brr_block(SPUVoice& v) {
     static const s32 k_f0[5] = { 0, 60, 115, 98, 122 };
     static const s32 k_f1[5] = { 0,  0, -52, -55, -60 };
 
-    u32 base = v.cur_addr & 0x7FFF0u;
+    u32 base = v.cur_addr & 0x7FFF8u;
     u8 hdr = s_spu_ram[base];
     u8 flags = s_spu_ram[(base + 1u) & 0x7FFFFu];
 
@@ -121,19 +128,20 @@ void PS1SPU::decode_brr_block(SPUVoice& v) {
 
     if ((flags & 0x04u) != 0u) {
         v.repeat_addr = static_cast<u16>(base >> 3);
+        v.repeat_addr_written = true;
     }
     v.sample_idx = 0u;
 
     if ((flags & 0x01u) != 0u) {
         v.end_flag = true;
         if ((flags & 0x02u) != 0u) {
-            v.cur_addr = (static_cast<u32>(v.repeat_addr) << 3) & 0x7FFF0u;
+            v.cur_addr = (static_cast<u32>(v.repeat_addr) << 3) & 0x7FFF8u;
             v.stop_on_wrap = false;
         } else {
             v.stop_on_wrap = true;
         }
     } else {
-        v.cur_addr = (base + 16u) & 0x7FFF0u;
+        v.cur_addr = (base + 16u) & 0x7FFF8u;
         v.stop_on_wrap = false;
     }
 }
@@ -202,7 +210,10 @@ void PS1SPU::write(u32 offset, u16 val) {
                 m_voices[voice].current_vol = val;
                 m_voices[voice].env_level = static_cast<s16>(val);
             }
-            else if (reg == 0x0Eu) m_voices[voice].repeat_addr = val;
+            else if (reg == 0x0Eu) {
+                m_voices[voice].repeat_addr = val;
+                m_voices[voice].repeat_addr_written = true;
+            }
         }
     } else if (offset == 0x180u) {
         m_main_vol_l = val;

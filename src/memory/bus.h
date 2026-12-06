@@ -36,9 +36,9 @@ public:
     void write16(u32 addr, u16 val);
     void write32(u32 addr, u32 val);
 
-    void connect_gpu(PS1GPU* gpu)          { m_gpu = gpu; }
+    void connect_gpu(PS1GPU* gpu);
     void connect_dma(PS1::PS1DMA* dma)     { m_dma = dma; }
-    void connect_irq(PS1::PS1IRQ* irq)     { m_irq = irq; }
+    void connect_irq(PS1::PS1IRQ* irq);
     void connect_timers(PS1::PS1Timers* t) { m_timers = t; }
     void connect_cdrom(PS1::PS1CDROM* cd)  { m_cdrom = cd; }
     void connect_spu(PS1::PS1SPU* spu)     { m_spu = spu; }
@@ -95,6 +95,7 @@ private:
     u8   m_sio_device;
     bool m_joy_has_rx;
     bool m_joy_ack;
+    bool m_joy_irq;
 
     u8   read_io8(u32 paddr);
     u16  read_io16(u32 paddr);
@@ -103,9 +104,13 @@ private:
     void write_io16(u32 paddr, u16 val);
     void write_io32(u32 paddr, u32 val);
 
-    // Fast physical mask to remove KSEG0/KSEG1 prefixes (0x80000000 / 0xA0000000)
+    // Physical address masking for KUSEG/KSEG0/KSEG1 without folding unmapped KSEG2/invalid prefixes
     static inline u32 mask_address(u32 addr) {
-        return addr & 0x1FFFFFFF;
+        static constexpr u32 kRegionMask[8] = {
+            0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu,
+            0x7FFFFFFFu, 0x1FFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu
+        };
+        return addr & kRegionMask[addr >> 29];
     }
 };
 

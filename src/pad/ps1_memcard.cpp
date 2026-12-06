@@ -56,15 +56,27 @@ void PS1MemCard::format_empty() {
     }
     m_data[127] = hdr_chk;
 
-    // Frames 1..15: Free directory blocks (0xA0) + XOR checksum
+    // Frames 1..15: Free directory blocks (0xA0) + Next Block = 0xFFFF + XOR checksum
     for (u32 block = 1u; block < 16u; ++block) {
         u8* f = &m_data[block * 128u];
         f[0] = 0xA0u;
+        f[8] = 0xFFu;
+        f[9] = 0xFFu;
         u8 dchk = 0u;
         for (u32 i = 0; i < 127u; ++i) {
             dchk ^= f[i];
         }
         f[127] = dchk;
+    }
+
+    // Frames 16..35: Empty broken sector list entries (0xFFFFFFFF + zero checksum)
+    for (u32 slot = 16u; slot < 36u; ++slot) {
+        u8* f = &m_data[slot * 128u];
+        f[0] = 0xFFu;
+        f[1] = 0xFFu;
+        f[2] = 0xFFu;
+        f[3] = 0xFFu;
+        f[127] = 0x00u;
     }
 
     m_dirty = false;

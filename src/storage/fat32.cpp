@@ -19,6 +19,22 @@ static u8   s_fat_cache[512] __attribute__((aligned(4)));
 static u32  s_fat_cache_lba = 0xFFFFFFFFu;
 static u8   s_sec_buf[512] __attribute__((aligned(4)));
 
+struct ClusterCursor {
+    u32 first_cluster;
+    u32 cluster_index;
+    u32 cluster_num;
+};
+static constexpr u32 MAX_CLUSTER_CURSORS = 4u;
+static ClusterCursor s_cluster_cursors[MAX_CLUSTER_CURSORS];
+static u32           s_cursor_rr = 0u;
+
+static void reset_cluster_cursors() {
+    for (u32 i = 0; i < MAX_CLUSTER_CURSORS; ++i) {
+        s_cluster_cursors[i] = {0u, 0u, 0u};
+    }
+    s_cursor_rr = 0u;
+}
+
 static inline u16 read_le16(const u8* p) {
     u16 v = 0;
     __builtin_memcpy(&v, p, sizeof(v));
@@ -263,7 +279,7 @@ static bool scan_directory_cluster(u32 start_cluster, DirSearchCtx& ctx) {
                 }
 
                 const char* display_name = has_lfn ? lfn_buf : sfn;
-                u32 first_cl = (static_cast<u32>(read_le16(&ent[20])) << 16) | read_le16(&ent[26]);
+                u32 first_cl = ((static_cast<u32>(read_le16(&ent[20])) << 16) | read_le16(&ent[26])) & 0x0FFFFFFFu;
                 u32 file_sz = read_le32(&ent[28]);
                 bool is_dir = (attr & 0x10u) != 0u;
 
@@ -299,6 +315,7 @@ static bool scan_directory_cluster(u32 start_cluster, DirSearchCtx& ctx) {
 bool FAT32Reader::mount() {
     s_mounted = false;
     s_fat_cache_lba = 0xFFFFFFFFu;
+    reset_cluster_cursors();
 
     if (!SDDriver::is_ready()) {
         if (!SDDriver::init()) {
@@ -337,6 +354,7 @@ bool FAT32Reader::mount() {
 void FAT32Reader::unmount() {
     s_mounted = false;
     s_fat_cache_lba = 0xFFFFFFFFu;
+    reset_cluster_cursors();
 }
 
 bool FAT32Reader::is_mounted() {
@@ -433,10 +451,31 @@ static bool locate_file_position(
     u32 cluster_bytes = s_sectors_per_cluster * 512u;
     u32 skip_clusters = offset / cluster_bytes;
     u32 cluster = info.first_cluster;
-    for (u32 i = 0; i < skip_clusters; ++i) {
+    u32 start_hop = 0u;
+
+    s32 match_idx = -1;
+    for (u32 i = 0; i < MAX_CLUSTER_CURSORS; ++i) {
+        if (s_cluster_cursors[i].first_cluster == info.first_cluster &&
+            s_cluster_cursors[i].cluster_num >= 2u) {
+            match_idx = static_cast<s32>(i);
+            if (skip_clusters >= s_cluster_cursors[i].cluster_index) {
+                cluster = s_cluster_cursors[i].cluster_num;
+                start_hop = s_cluster_cursors[i].cluster_index;
+            }
+            break;
+        }
+    }
+
+    for (u32 i = start_hop; i < skip_clusters; ++i) {
         cluster = next_cluster(cluster);
         if (cluster < 2u) return false;
     }
+
+    u32 slot = (match_idx >= 0) ? static_cast<u32>(match_idx) : s_cursor_rr;
+    if (match_idx < 0) {
+        s_cursor_rr = (s_cursor_rr + 1u) % MAX_CLUSTER_CURSORS;
+    }
+    s_cluster_cursors[slot] = {info.first_cluster, skip_clusters, cluster};
 
     u32 off_in_cluster = offset - (skip_clusters * cluster_bytes);
     out_cluster = cluster;

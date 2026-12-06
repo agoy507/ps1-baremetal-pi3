@@ -120,12 +120,60 @@ void Framebuffer720p::clear(u32 argb_color)
     memory_barrier();
 }
 
-void Framebuffer720p::blit_ps1_frame(const u16* ps1_vram, u32 start_x, u32 start_y, u32 src_w, u32 src_h, bool enable_scanlines)
+void Framebuffer720p::blit_ps1_frame(
+    const u16* ps1_vram,
+    u32 start_x,
+    u32 start_y,
+    u32 src_w,
+    u32 src_h,
+    bool enable_scanlines,
+    bool display_disabled,
+    bool is_24bit)
 {
     if (!m_framebuffer || !ps1_vram || src_w == 0 || src_h == 0) return;
     if (!s_luts_ready) init_color_luts();
 
     u32 pitch_pixels = (m_pitch >= SCREEN_720P_WIDTH * 4) ? (m_pitch >> 2) : SCREEN_720P_WIDTH;
+
+    if (display_disabled) {
+        for (u32 oy = 0; oy < PS1_SCALED_HEIGHT; ++oy) {
+            u32* dst_row = &m_framebuffer[oy * pitch_pixels + PILLARBOX_OFFSET_X];
+            for (u32 ox = 0; ox < PS1_SCALED_WIDTH; ++ox) {
+                dst_row[ox] = 0xFF000000u;
+            }
+        }
+        memory_barrier();
+        return;
+    }
+
+    if (is_24bit) {
+        const u8* vram_bytes = reinterpret_cast<const u8*>(ps1_vram);
+        u32 base_byte_x = (start_x & 0x3FFu) * 2u;
+        for (u32 oy = 0; oy < PS1_SCALED_HEIGHT; ++oy) {
+            u32 sy = (oy * src_h) / PS1_SCALED_HEIGHT;
+            u32 vy = (start_y + sy) & 511u;
+            const u8* src_row = &vram_bytes[vy * PS1_VRAM_STRIDE * 2u];
+            u32* dst_row = &m_framebuffer[oy * pitch_pixels + PILLARBOX_OFFSET_X];
+            bool scanline = enable_scanlines && ((oy % 3u) == 2u);
+
+            for (u32 ox = 0; ox < PS1_SCALED_WIDTH; ++ox) {
+                u32 sx = (ox * src_w) / PS1_SCALED_WIDTH;
+                u32 byte_off = (base_byte_x + sx * 3u) & 2047u;
+                u32 r = src_row[byte_off];
+                u32 g = src_row[(byte_off + 1u) & 2047u];
+                u32 b = src_row[(byte_off + 2u) & 2047u];
+                if (scanline) {
+                    r = (r * 3u) >> 2;
+                    g = (g * 3u) >> 2;
+                    b = (b * 3u) >> 2;
+                }
+                dst_row[ox] = 0xFF000000u | (r << 16) | (g << 8) | b;
+            }
+        }
+        memory_barrier();
+        return;
+    }
+
     bool no_x_wrap = ((start_x + src_w) <= PS1_VRAM_STRIDE);
 
     if (src_w == PS1_NATIVE_WIDTH && src_h == PS1_NATIVE_HEIGHT && no_x_wrap) {
